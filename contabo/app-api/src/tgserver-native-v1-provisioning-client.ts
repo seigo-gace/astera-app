@@ -283,7 +283,7 @@ export class TgserverNativeV1ProvisioningClient {
   }): Promise<TgserverIssuedObjectCredential> {
     // The caller owns the durable issuance intent; reuse its key after ambiguous acknowledgement.
     const issuanceKey = input.idempotencyKey?.trim();
-    if (!issuanceKey || !/^[\x21-\x7e]+$/.test(issuanceKey)) {
+    if (!issuanceKey || issuanceKey.length < 8 || issuanceKey.length > 200 || !/^[\x21-\x7e]+$/.test(issuanceKey)) {
       throw new TgserverNativeV1ProvisioningError('TGS_CONTROL_CREDENTIAL_IDEMPOTENCY_KEY_REQUIRED', 422);
     }
     const payload = await this.post('v1/control/credentials', {
