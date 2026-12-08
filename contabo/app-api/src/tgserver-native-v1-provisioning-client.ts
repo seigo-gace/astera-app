@@ -127,6 +127,7 @@ export class TgserverNativeV1ProvisioningClient {
     path: string,
     body?: Record<string, unknown>,
     ambiguousOnTransport = false,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort('tgs_control_timeout'), this.timeoutMs);
@@ -136,6 +137,7 @@ export class TgserverNativeV1ProvisioningClient {
         headers: {
           authorization: `Bearer ${this.controlToken}`,
           ...(body ? { 'content-type': 'application/json' } : {}),
+          ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}),
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
         signal: controller.signal,
@@ -145,6 +147,7 @@ export class TgserverNativeV1ProvisioningClient {
         throw new TgserverNativeV1ProvisioningError(
           typeof payload?.code === 'string' && payload.code.trim() ? payload.code.trim() : `TGS_CONTROL_HTTP_${response.status}`,
           response.status,
+          ambiguousOnTransport && response.status >= 500,
         );
       }
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -276,12 +279,18 @@ export class TgserverNativeV1ProvisioningClient {
   async issueObjectCredential(input: {
     tenantId: string;
     namespaceId: string;
+    idempotencyKey: string;
   }): Promise<TgserverIssuedObjectCredential> {
+    // The caller owns the durable issuance intent; reuse its key after ambiguous acknowledgement.
+    const issuanceKey = input.idempotencyKey?.trim();
+    if (!issuanceKey || !/^[\x21-\x7e]+$/.test(issuanceKey)) {
+      throw new TgserverNativeV1ProvisioningError('TGS_CONTROL_CREDENTIAL_IDEMPOTENCY_KEY_REQUIRED', 422);
+    }
     const payload = await this.post('v1/control/credentials', {
       tenant_id: input.tenantId,
       namespace_id: input.namespaceId,
       scopes: ['object:read', 'object:write'],
-    }, true);
+    }, true, issuanceKey);
     try {
       const credential = payload.credential;
       if (!credential || typeof credential !== 'object' || Array.isArray(credential)) {
@@ -291,7 +300,7 @@ export class TgserverNativeV1ProvisioningClient {
       const tenantId = match(text(record.tenant_id, 'TGS_CONTROL_CREDENTIAL_TENANT_MISSING'), input.tenantId, 'TGS_CONTROL_CREDENTIAL_IDENTITY_MISMATCH');
       const namespaceId = match(text(record.namespace_id, 'TGS_CONTROL_CREDENTIAL_NAMESPACE_MISSING'), input.namespaceId, 'TGS_CONTROL_CREDENTIAL_IDENTITY_MISMATCH');
       const scopes = stringList(record.scopes, 'TGS_CONTROL_CREDENTIAL_SCOPES_INVALID');
-      if (!scopes.includes('object:read') || !scopes.includes('object:write')) {
+      if (scopes.length !== 2 || !scopes.includes('object:read') || !scopes.includes('object:write')) {
         throw new TgserverNativeV1ProvisioningError('TGS_CONTROL_CREDENTIAL_SCOPE_MISMATCH', 502);
       }
       return {
