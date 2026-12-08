@@ -53,10 +53,11 @@ test('provisioning client follows current TGserver staged control lifecycle but 
   await client.registerEntitlement({ tenantId: 'app-service', namespaceId: 'ns-user-opaque', capability: 'object.write', entitlementId: 'ent-1' });
   await client.activateEntitlement('ent-1');
   const route = await client.registerRoute({ tenantId: 'app-service', namespaceId: 'ns-user-opaque', routeKey: 'route-opaque', poolKey: 'app-pool', routeId: 'route-1' });
-  const issued = await client.issueObjectCredential({ tenantId: 'app-service', namespaceId: 'ns-user-opaque' });
+  const issued = await client.issueObjectCredential({ tenantId: 'app-service', namespaceId: 'ns-user-opaque', idempotencyKey: 'issuance-1' });
 
   assert.equal(route.state, 'READ_ONLY');
   assert.equal(issued.token, 'one-time-object-token');
+  assert.equal(new Headers(seen[7]?.init?.headers).get('idempotency-key'), 'issuance-1');
   assert.deepEqual(seen.map((request) => new URL(request.url).pathname), [
     '/v1/control/tenants',
     '/v1/control/tenants/app-service/activate',
@@ -179,7 +180,7 @@ test('object credential issuance fails closed if TGserver returns the wrong iden
     },
   }, 201));
   await assert.rejects(
-    () => mismatchedIdentity.issueObjectCredential({ tenantId: 'app-service', namespaceId: 'ns-user-opaque' }),
+    () => mismatchedIdentity.issueObjectCredential({ tenantId: 'app-service', namespaceId: 'ns-user-opaque', idempotencyKey: 'issuance-1' }),
     (error: unknown) => error instanceof TgserverNativeV1ProvisioningError && error.code === 'TGS_CONTROL_CREDENTIAL_IDENTITY_MISMATCH',
   );
 
@@ -198,7 +199,7 @@ test('object credential issuance fails closed if TGserver returns the wrong iden
     },
   }, 201));
   await assert.rejects(
-    () => missingScope.issueObjectCredential({ tenantId: 'app-service', namespaceId: 'ns-user-opaque' }),
+    () => missingScope.issueObjectCredential({ tenantId: 'app-service', namespaceId: 'ns-user-opaque', idempotencyKey: 'issuance-1' }),
     (error: unknown) => error instanceof TgserverNativeV1ProvisioningError && error.code === 'TGS_CONTROL_CREDENTIAL_SCOPE_MISMATCH',
   );
 });
@@ -217,4 +218,17 @@ test('provisioning client preserves TGserver control error code and rejects inse
     () => new TgserverNativeV1ProvisioningClient({ origin: 'http://example.com', controlToken: 'x', timeoutMs: 5000 }),
     (error: unknown) => error instanceof TgserverNativeV1ProvisioningError && error.code === 'TGS_CONTROL_ORIGIN_HTTPS_REQUIRED',
   );
+});
+
+test('credential issuance rejects additional scopes and missing stable issuance key', async () => {
+  let calls = 0;
+  const client = new TgserverNativeV1ProvisioningClient({ origin: 'http://tgserver-vnext:8080', controlToken: 'control-token', timeoutMs: 5000 }, async () => {
+    calls++;
+    return json({ token: 'token', credential: { credential_id: 'cred-1', tenant_id: 'app-service', namespace_id: 'ns-user-opaque', scopes: ['object:read', 'object:write', 'event:write'], state: 'ACTIVE' } }, 201);
+  });
+  const input = { tenantId: 'app-service', namespaceId: 'ns-user-opaque' };
+  await assert.rejects(() => client.issueObjectCredential({ ...input, idempotencyKey: '' }), /TGS_CONTROL_CREDENTIAL_IDEMPOTENCY_KEY_REQUIRED/);
+  assert.equal(calls, 0);
+  await assert.rejects(() => client.issueObjectCredential({ ...input, idempotencyKey: 'issuance-1' }), /TGS_CONTROL_CREDENTIAL_SCOPE_MISMATCH/);
+  assert.equal(calls, 1);
 });
