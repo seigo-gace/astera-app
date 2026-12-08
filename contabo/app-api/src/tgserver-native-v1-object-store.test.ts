@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { PersistentObjectDeleteInput, PersistentObjectPutInput, PersistentObjectReadInput } from './persistent-object-store.js';
-import { TgserverNativeV1Error } from './tgserver-native-v1-client.js';
+import { TgserverNativeV1Error, type TgserverNativeV1WriteResult } from './tgserver-native-v1-client.js';
 import { TgserverNativeV1ObjectStore, type TgserverNativeV1ClientLike } from './tgserver-native-v1-object-store.js';
 
 const nativeId = '11111111-1111-4111-8111-111111111111';
@@ -16,6 +16,8 @@ class FakeClient implements TgserverNativeV1ClientLike {
   readinessError: Error | null = null;
   writeStatus: 'committed' | 'reconciliation_required' | 'retryable_failure' = 'committed';
   deleteStatus: 'deleted' | 'accepted' = 'deleted';
+  deleteObjectId = nativeId;
+  omitCommitEvidence = false;
 
   async assertObjectReady() {
     this.readinessCalls += 1;
@@ -25,9 +27,9 @@ class FakeClient implements TgserverNativeV1ClientLike {
     this.registerCalls.push(input);
     return { objectId: nativeId, state: 'STAGING', currentVersion: 0, duplicate: false };
   }
-  async write(input: Parameters<TgserverNativeV1ClientLike['write']>[0]) {
+  async write(input: Parameters<TgserverNativeV1ClientLike['write']>[0]): Promise<TgserverNativeV1WriteResult> {
     this.writeCalls.push(input);
-    return { status: this.writeStatus, objectId: nativeId, version: 1, logicalBytes: input.fileSize, duplicate: false };
+    return this.omitCommitEvidence ? { status: this.writeStatus, objectId: nativeId, duplicate: true } : { status: this.writeStatus, objectId: nativeId, version: 1, logicalBytes: input.fileSize, sha256: 'a'.repeat(64), duplicate: false };
   }
   async read(input: Parameters<TgserverNativeV1ClientLike['read']>[0]) {
     this.readCalls.push(input);
@@ -35,7 +37,7 @@ class FakeClient implements TgserverNativeV1ClientLike {
   }
   async remove(input: Parameters<TgserverNativeV1ClientLike['remove']>[0]) {
     this.removeCalls.push(input);
-    return { status: this.deleteStatus, objectId: nativeId, duplicate: false };
+    return { status: this.deleteStatus, objectId: this.deleteObjectId, duplicate: false };
   }
 }
 
@@ -143,4 +145,15 @@ test('native store rejects a legacy physical locator at the Native boundary', ()
     () => store.read({ ...readInput(), locator: { kind: 'tgs-legacy-v15', topicId: 1, messageId: 2, telegramFileId: 'legacy' } }),
     /PERSISTENT_OBJECT_NATIVE_LOCATOR_REQUIRED/,
   );
+});
+
+test('Native store rejects committed label without durable size, version and hash evidence', async () => {
+  const client = new FakeClient();
+  client.omitCommitEvidence = true;
+  await assert.rejects(() => new TgserverNativeV1ObjectStore(client).put(putInput()), /TGS_NATIVE_OBJECT_COMMIT_EVIDENCE_MISSING/);
+});
+test('Native store rejects deletion acknowledgement for a different object', async () => {
+  const client = new FakeClient();
+  client.deleteObjectId = '22222222-2222-4222-8222-222222222222';
+  await assert.rejects(() => new TgserverNativeV1ObjectStore(client).delete(deleteInput()), /TGS_NATIVE_OBJECT_ID_MISMATCH/);
 });
