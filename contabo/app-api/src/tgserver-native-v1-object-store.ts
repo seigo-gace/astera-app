@@ -122,7 +122,12 @@ export class TgserverNativeV1ObjectStore implements PersistentObjectStore {
         written.retryAfterMs,
       );
     }
-    if (written.logicalBytes !== undefined && written.logicalBytes !== input.fileSize) {
+    if (written.version === undefined || !Number.isSafeInteger(written.version) || written.version <= 0
+      || written.logicalBytes === undefined || !Number.isSafeInteger(written.logicalBytes) || written.logicalBytes < 0
+      || !written.sha256 || !/^[a-f0-9]{64}$/.test(written.sha256)) {
+      throw new TgserverNativeV1Error('TGS_NATIVE_OBJECT_COMMIT_EVIDENCE_MISSING', 502);
+    }
+    if (written.logicalBytes !== input.fileSize) {
       throw new TgserverNativeV1Error('TGS_NATIVE_OBJECT_SIZE_MISMATCH', 502);
     }
 
@@ -130,7 +135,7 @@ export class TgserverNativeV1ObjectStore implements PersistentObjectStore {
       objectId: logicalId,
       protocol: 'tgs-native-v1',
       locator: { kind: 'tgs-native-v1', objectId: registered.objectId },
-      fileSize: written.logicalBytes ?? input.fileSize,
+      fileSize: written.logicalBytes,
       status: written.status,
     };
   }
@@ -159,6 +164,9 @@ export class TgserverNativeV1ObjectStore implements PersistentObjectStore {
       idempotencyKey: key('delete', input.objectId),
       ...(input.signal ? { signal: input.signal } : {}),
     });
+    if (result.objectId !== objectId) {
+      throw new TgserverNativeV1Error('TGS_NATIVE_OBJECT_ID_MISMATCH', 502);
+    }
     if (result.status !== 'deleted') {
       throw new TgserverNativeV1Error('TGS_NATIVE_OBJECT_DELETE_PENDING', 202);
     }
